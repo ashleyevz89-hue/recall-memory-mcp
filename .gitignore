@@ -2,3 +2,5 @@ __pycache__/
 *.pyc
 lessons.json
 .venv/
+learned.json
+learned_archive.json

@@ -1,12 +1,16 @@
 #!/usr/bin/env python3
 """
-recall_core: relevance-gated procedural memory (no MCP dependency, so it's testable).
+recall_core: a complete relevance-gated, self-improving procedural memory (no MCP dep).
 
-Indexes an agent's markdown memory (rules + state + index) into BM25 chunks with
-source-weighting and recency, then retrieves only what's relevant to a task.
-Set RECALL_MEMORY_ROOT to the agent repo root (defaults to cwd).
+Lifecycle:
+  recall(task)        -> only the lessons relevant to the task (each with an actionable check), cheaply
+  learn(title, body)  -> turn a failure/insight into a retrievable lesson (closes the loop)
+  audit()             -> how much memory is dead weight
+  prune()             -> retire learned lessons that are never retrieved (usage-based)
+  consolidate()       -> flag near-duplicate lessons to merge
+Configure with RECALL_MEMORY_ROOT (repo root) and optionally RECALL_LEARNED_PATH.
 """
-import os, re, math, datetime, pathlib
+import os, re, math, json, datetime, pathlib
 from collections import Counter
 
 STOP = set(("the a an and or of to in is it for on with that this be are as at by we i you "
@@ -14,8 +18,11 @@ STOP = set(("the a an and or of to in is it for on with that this be are as at b
     "what which who how why into from than them they their there here only every each any all "
     "so but very just like use used using more most less never always must should day are was "
     "were our this that new now").split())
-SRC_W = {"rule": 1.15, "state": 1.0, "index": 0.45}
+SRC_W = {"rule": 1.15, "state": 1.0, "index": 0.45, "learned": 1.35}
 ROOT = pathlib.Path(os.environ.get("RECALL_MEMORY_ROOT", "."))
+LEARNED = pathlib.Path(os.environ.get("RECALL_LEARNED_PATH", str(ROOT / "harness-memory" / "learned.json")))
+ARCHIVE = LEARNED.with_name("learned_archive.json")
+TODAY = str(datetime.date.today())
 
 def tokens(t):
     return [w for w in re.findall(r"[a-z0-9][a-z0-9_.+-]{2,}", t.lower()) if w not in STOP]
@@ -31,6 +38,13 @@ def _sections(rel, sep):
     return [(h.strip(), b.strip()) for h, _, b in
             (part.partition("\n") for part in re.split(sep, p.read_text(encoding="utf-8"))[1:])]
 
+def _load_learned():
+    return json.loads(LEARNED.read_text(encoding="utf-8")) if LEARNED.exists() else []
+
+def _save_learned(data):
+    LEARNED.parent.mkdir(parents=True, exist_ok=True)
+    LEARNED.write_text(json.dumps(data, indent=2), encoding="utf-8")
+
 _CH, _IDF, _AVGDL, _NEWEST, _ALL = [], {}, 1.0, None, 0
 
 def build():
@@ -39,7 +53,7 @@ def build():
     for h, b in _sections(".claude/rules/anti-paperclip.md", r"\n###\s+Rule\s+"):
         f = h + "\n" + b
         ch.append({"source": "rule", "heading": h, "text": b[:240], "chars": len(f),
-                   "terms": tokens(f), "date": None})
+                   "terms": tokens(f), "date": None, "lid": None, "check": ""})
     for rel, label in [("memory/state.md", "state"), ("memory/INDEX.md", "index")]:
         for h, b in _sections(rel, r"\n##\s+"):
             d = date_of(h)
@@ -48,7 +62,13 @@ def build():
                 if len(para) < 50:
                     continue
                 ch.append({"source": label, "heading": h, "text": para, "chars": len(para),
-                           "terms": tokens(h + " " + para), "date": d})
+                           "terms": tokens(h + " " + para), "date": d, "lid": None, "check": ""})
+    for L in _load_learned():
+        f = L["title"] + "\n" + L["body"]
+        terms = tokens(f) + [t for t in L.get("triggers", []) for _ in range(3)]
+        ch.append({"source": "learned", "heading": L["title"], "text": L["body"][:240],
+                   "chars": len(f), "terms": terms, "date": date_of(L.get("added", "")),
+                   "lid": L["id"], "check": L.get("check", "")})
     _CH = ch
     df = Counter()
     for c in ch:
@@ -59,7 +79,8 @@ def build():
     _IDF = {t: math.log(1 + (n - df[t] + 0.5) / (df[t] + 0.5)) for t in df}
     _NEWEST = max([c["date"] for c in ch if c["date"]], default=None)
     _ALL = sum(c["chars"] for c in ch) // 4
-    return {"chunks": len(ch), "corpus_tokens": _ALL}
+    return {"chunks": len(ch), "corpus_tokens": _ALL,
+            "learned_lessons": sum(1 for c in ch if c["source"] == "learned")}
 
 def _recency(c):
     if not c["date"] or not _NEWEST:
@@ -79,25 +100,47 @@ def _retrieve(task, k):
     ranked = sorted(((_score(c, q), c) for c in _CH), key=lambda x: -x[0])
     return [(s, c) for s, c in ranked[:k] if s > 0]
 
-def recall(task, k=4):
+def _bump(lids):
+    if not lids or not LEARNED.exists():
+        return
+    data = _load_learned()
+    for L in data:
+        if L["id"] in lids:
+            L["retrievals"] = L.get("retrievals", 0) + 1
+    _save_learned(data)
+
+def recall(task, k=4, track=True):
     hits = _retrieve(task, k)
     rt = sum(c["chars"] for _, c in hits) // 4
-    return {
-        "task": task,
-        "loaded_tokens": rt,
-        "full_corpus_tokens": _ALL,
-        "reduction_pct": 100 - (rt * 100 // max(_ALL, 1)),
-        "lessons": [{"source": c["source"], "heading": c["heading"],
-                     "snippet": c["text"][:240], "score": round(s, 2)} for s, c in hits],
-    }
+    if track:
+        _bump([c["lid"] for _, c in hits if c["source"] == "learned"])
+    return {"task": task, "loaded_tokens": rt, "full_corpus_tokens": _ALL,
+            "reduction_pct": 100 - (rt * 100 // max(_ALL, 1)),
+            "lessons": [{"source": c["source"], "heading": c["heading"], "snippet": c["text"][:240],
+                         "check": c.get("check", ""), "score": round(s, 2)} for s, c in hits]}
+
+def learn(title, body, check="", triggers=None):
+    data = _load_learned()
+    if not triggers:
+        seen, triggers = set(), []
+        for t in tokens(title + " " + body):
+            if t not in seen:
+                seen.add(t); triggers.append(t)
+        triggers = triggers[:14]
+    data.append({"id": "learned-" + str(len(data) + 1), "title": title, "body": body,
+                 "check": check, "triggers": triggers, "added": TODAY, "retrievals": 0})
+    _save_learned(data)
+    build()
+    return {"learned": title, "total_learned": len(data)}
 
 def audit():
-    battery = ["edit server.js with Edit tool", "send outbound emails to customers",
-        "write website hero copy and meta", "supabase query super admin maybeSingle",
-        "the user keep building late", "deploy html page inline javascript", "lap 3d walkaround decision",
-        "status of an outbound campaign", "current top priority", "configuring a voice assistant",
-        "scrape a website for data", "admin console super admin", "git deploy marketing site",
-        "demo seed reseed customers", "payment billing webhook activation", "no em dash site copy"]
+    battery = ["edit a large source file", "send a batch of outbound messages",
+        "write public website copy", "database uniqueness query", "asked to keep working late",
+        "deploy a page with inline javascript", "a feature that was parked",
+        "status of an outbound campaign", "current top priority", "configure a voice assistant",
+        "scrape a website for data", "admin access control", "deploy via git",
+        "regenerate sample data", "payment webhook handling", "avoid AI-sounding copy",
+        "publish a repo and commit secrets"]
     used = set()
     for qq in battery:
         for _, c in _retrieve(qq, 5):
@@ -106,11 +149,35 @@ def audit():
     cold_tok = sum(c["chars"] for c in cold) // 4
     stale = [c for c in _CH if c["source"] == "state" and c["date"] and _NEWEST
              and (_NEWEST - c["date"]).days > 30]
-    return {
-        "corpus_chunks": len(_CH), "corpus_tokens": _ALL,
-        "cold_chunks": len(cold), "cold_tokens": cold_tok,
-        "stale_state_chunks": len(stale), "stale_tokens": sum(c["chars"] for c in stale) // 4,
-        "archivable_pct": cold_tok * 100 // max(_ALL, 1),
-    }
+    return {"corpus_chunks": len(_CH), "corpus_tokens": _ALL,
+            "cold_chunks": len(cold), "cold_tokens": cold_tok,
+            "stale_state_chunks": len(stale), "stale_tokens": sum(c["chars"] for c in stale) // 4,
+            "archivable_pct": cold_tok * 100 // max(_ALL, 1)}
+
+def prune():
+    """Retire learned lessons that have never been retrieved (usage-based self-pruning)."""
+    data = _load_learned()
+    keep = [L for L in data if L.get("retrievals", 0) > 0]
+    dead = [L for L in data if L.get("retrievals", 0) == 0]
+    if dead:
+        arch = json.loads(ARCHIVE.read_text(encoding="utf-8")) if ARCHIVE.exists() else []
+        arch.extend(dead)
+        ARCHIVE.write_text(json.dumps(arch, indent=2), encoding="utf-8")
+        _save_learned(keep)
+        build()
+    return {"retired": [L["title"] for L in dead], "kept": [L["title"] for L in keep]}
+
+def consolidate():
+    """Flag near-duplicate learned lessons (trigger-set overlap) as merge candidates."""
+    data = _load_learned()
+    dups = []
+    for i in range(len(data)):
+        for j in range(i + 1, len(data)):
+            a, b = set(data[i].get("triggers", [])), set(data[j].get("triggers", []))
+            if a and b:
+                jac = len(a & b) / len(a | b)
+                if jac > 0.55:
+                    dups.append({"a": data[i]["id"], "b": data[j]["id"], "overlap": round(jac, 2)})
+    return {"near_duplicates": dups}
 
 build()

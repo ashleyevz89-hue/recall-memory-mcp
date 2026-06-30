@@ -1,17 +1,16 @@
 #!/usr/bin/env python3
 """
-recall-memory MCP server.
-
-Gives any agent relevance-gated procedural memory: it loads only the lessons and
-state relevant to the current task instead of dumping its whole memory into context.
+recall-memory MCP server: relevance-gated, self-improving procedural memory for agents.
 
 Tools:
-  recall(task, k)   -> the lessons/state relevant to what you are about to do
-  memory_audit()    -> how much loaded memory is never used / is stale (archive candidates)
-  reindex()         -> rebuild the index after the memory files change
+  recall(task, k)              -> the lessons/state relevant to the task (each with a check)
+  learn(title, body, check)    -> turn a failure/insight into a retrievable lesson
+  memory_audit()               -> how much loaded memory is never used / is stale
+  prune()                      -> retire learned lessons never retrieved (usage-based)
+  consolidate()                -> flag near-duplicate lessons to merge
+  reindex()                    -> rebuild the index after memory files change
 
-Run:  RECALL_MEMORY_ROOT=/path/to/agent/repo python harness-memory/mcp_server.py
-Configure in an MCP client as a stdio server pointing at this file.
+Run:  RECALL_MEMORY_ROOT=/path/to/agent/repo python mcp_server.py
 """
 from mcp.server.fastmcp import FastMCP
 import recall_core
@@ -23,38 +22,53 @@ mcp = FastMCP("recall-memory")
 def recall(task: str, k: int = 4) -> dict:
     """Retrieve only the lessons and state relevant to TASK, instead of loading all memory.
 
-    Call this before doing something non-trivial (editing a file, sending a message,
-    deploying, querying the database) to get the few hard-won lessons that apply, plus
-    the token cost saved versus loading everything.
+    Call before a non-trivial action (editing a file, sending a message, deploying, querying
+    a database, publishing a repo). Returns the few hard-won lessons that apply, each with an
+    actionable `check`, plus the tokens saved versus loading everything.
 
     Args:
-        task: a short description of what you are about to do (e.g. "edit server.js with the Edit tool").
-        k: how many relevant memory chunks to return (default 4).
-
-    Returns: {task, loaded_tokens, full_corpus_tokens, reduction_pct, lessons[]}.
+        task: short description of what you are about to do.
+        k: how many relevant lessons to return (default 4).
     """
     return recall_core.recall(task, max(1, min(k, 12)))
 
 
+@mcp.tool(annotations={"readOnlyHint": False, "idempotentHint": False, "openWorldHint": False})
+def learn(title: str, body: str, check: str = "") -> dict:
+    """Turn a failure or insight into a retrievable lesson, closing the self-improvement loop.
+
+    After something goes wrong (or you discover a non-obvious rule), record it so future
+    `recall` calls surface it at the right moment.
+
+    Args:
+        title: short imperative summary of the lesson.
+        body: what happened and why, in a few sentences.
+        check: a concrete verification step to run next time this situation arises.
+    """
+    return recall_core.learn(title, body, check)
+
+
 @mcp.tool(annotations={"readOnlyHint": True, "openWorldHint": False})
 def memory_audit() -> dict:
-    """Audit the agent's memory for dead weight.
-
-    Reports how many chunks are never retrieved across a battery of representative tasks
-    (archive candidates) and how much state is stale, so the memory can be pruned.
-
-    Returns: {corpus_chunks, corpus_tokens, cold_chunks, cold_tokens, stale_state_chunks,
-              stale_tokens, archivable_pct}.
-    """
+    """Audit memory for dead weight: how many chunks are never retrieved (archive candidates) and how much is stale."""
     return recall_core.audit()
 
 
 @mcp.tool(annotations={"readOnlyHint": False, "idempotentHint": True, "openWorldHint": False})
-def reindex() -> dict:
-    """Rebuild the memory index from the source markdown files. Use after memory changes.
+def prune() -> dict:
+    """Retire learned lessons that have never been retrieved (usage-based self-pruning). Returns retired + kept."""
+    return recall_core.prune()
 
-    Returns: {chunks, corpus_tokens}.
-    """
+
+@mcp.tool(annotations={"readOnlyHint": True, "openWorldHint": False})
+def consolidate() -> dict:
+    """Flag near-duplicate learned lessons (by trigger overlap) as merge candidates."""
+    return recall_core.consolidate()
+
+
+@mcp.tool(annotations={"readOnlyHint": False, "idempotentHint": True, "openWorldHint": False})
+def reindex() -> dict:
+    """Rebuild the memory index from the source files. Use after the memory files change."""
     return recall_core.build()
 
 

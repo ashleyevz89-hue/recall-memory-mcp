@@ -1,6 +1,6 @@
 [project]
 name = "recall-memory-mcp"
-version = "0.1.0"
+version = "0.2.0"
 description = "Relevance-gated procedural memory for AI agents, as an MCP server. Loads only the lessons relevant to the current task instead of an agent's whole history."
 readme = "README.md"
 requires-python = ">=3.9"
@@ -8,3 +8,6 @@ license = { text = "MIT" }
 dependencies = ["mcp>=1.0.0"]
 keywords = ["mcp", "ai-agents", "memory", "procedural-memory", "context-engineering", "claude"]
 
+
+[project.scripts]
+recall = "recall:main"

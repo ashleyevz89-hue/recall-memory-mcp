@@ -1,71 +1,54 @@
 # recall-memory-mcp
 
-Relevance-gated **procedural memory** for AI agents, as an MCP server.
+A relevance-gated, **self-improving procedural memory** for AI agents, as an MCP server.
 
-Most agent-memory tools remember *facts* (what was said, user preferences, conversation history). This one stores the *lessons an agent has learned* and surfaces **only the ones relevant to the task at hand**, so the agent stops loading its entire accumulated history into context on every run.
+Most agent-memory tools remember *facts* (conversations, preferences). This one stores the *lessons an agent learns*, surfaces **only the ones relevant to the task at hand**, and **gets better over time** by learning from failures and pruning what it never uses. So the agent stops dumping its whole history into context, and it stops repeating its own mistakes.
 
-## The problem
+## Why
 
-A long-running agent accretes memory: rules it has learned, state, notes. The common pattern is to load all of it into context every session. That gets expensive, slows the agent down, and (the part people miss) **drowns the current truth in stale history**, so the agent starts drifting back to old, superseded decisions.
+A long-running agent accretes memory and usually loads all of it every session. That is expensive, slow, and it **drowns the current truth in stale history**, so the agent drifts back to old, superseded decisions.
 
-## Results (dogfooded on a real 64-day production agent)
+Measured on a real 64-day production agent: **~91,000 tokens were loaded every session, and ~90% of it was never used.** Relevance-gating cut that to a few hundred tokens per task (about a 99% reduction), and the drift stopped, because stale history only surfaces when a task is actually about it.
 
-Measured on a real agent whose rules + state + index were loaded in full every session:
+## The full lifecycle (six tools)
 
-- **~91,000 tokens** loaded every session.
-- With relevance-gating: **a few hundred tokens** per task (a current-state core + only the lessons that apply). **About a 99% cut.**
-- The self-pruning audit found that **~90% of the loaded memory was never retrieved** across a battery of representative tasks. Dead weight.
-
-The drift problem disappeared, because stale history only surfaces when a task is actually about it.
-
-## What it does
-
-Three tools:
-
-- `recall(task, k)` — returns only the lessons and state relevant to what you are about to do, plus the tokens saved versus loading everything. Call it before a non-trivial action.
-- `memory_audit()` — reports how much loaded memory is never used (archive candidates) and how much is stale.
-- `reindex()` — rebuilds the index after the memory files change.
+- `recall(task, k)` — only the lessons and state relevant to what you are about to do, each with an actionable `check`. Self-tracks which lessons get used.
+- `learn(title, body, check)` — turn a failure or insight into a retrievable lesson. Closes the loop: next time the same situation comes up, `recall` surfaces it.
+- `memory_audit()` — how much loaded memory is never used (archive candidates) and how much is stale.
+- `prune()` — retire learned lessons that are never retrieved (usage-based self-pruning).
+- `consolidate()` — flag near-duplicate lessons to merge.
+- `reindex()` — rebuild after the memory files change.
 
 ## How it works
 
-- Chunks the agent's markdown memory (rules whole; state and index at paragraph level).
-- Ranks with **BM25** (length-normalised, so big stale blocks do not dominate).
-- **Source-weighting** so real rules and state outrank index pointers.
-- **Recency** so current decisions surface over superseded ones.
-- A **self-pruning** pass that flags chunks never retrieved across representative tasks.
+- Chunks the agent's markdown memory (rules whole; state and index at paragraph level) plus its runtime-learned lessons.
+- Ranks with **BM25** (length-normalised, so big stale blocks do not dominate), with **source-weighting** (real lessons beat index pointers) and **recency** (current decisions beat superseded ones).
+- `learn` writes structured lessons that are immediately retrievable; `recall` records usage; `prune` retires the unused.
 
-It is keyword/BM25 today (works well when lessons have distinctive vocabulary). Embeddings are on the roadmap.
+Keyword/BM25 today (works well when lessons have distinctive vocabulary). Embeddings are on the roadmap.
 
 ## Install and use
 
 ```bash
 pip install mcp
+RECALL_MEMORY_ROOT=/path/to/your/agent/repo python mcp_server.py   # as a stdio MCP server
 ```
 
-Point it at your agent's repo and run it as a stdio MCP server:
+By default it indexes `.claude/rules/anti-paperclip.md`, `memory/state.md`, and `memory/INDEX.md` under `RECALL_MEMORY_ROOT`, plus a `learned.json` it maintains. Edit the source list in `recall_core.py` for your layout (configurable sources are on the roadmap).
+
+CLI without the MCP runtime:
 
 ```bash
-RECALL_MEMORY_ROOT=/path/to/your/agent/repo python mcp_server.py
-```
-
-By default it indexes `.claude/rules/anti-paperclip.md`, `memory/state.md`, and `memory/INDEX.md` relative to `RECALL_MEMORY_ROOT`. Edit the source list in `recall_core.py` to match your layout (configurable sources are on the roadmap).
-
-Quick CLI without the MCP runtime:
-
-```bash
-RECALL_MEMORY_ROOT=/path/to/repo python recall.py "about to edit server.js"
-RECALL_MEMORY_ROOT=/path/to/repo python recall.py --prune
+RECALL_MEMORY_ROOT=/path/to/repo python recall.py "about to publish a repo"
+RECALL_MEMORY_ROOT=/path/to/repo python recall.py --learn "Title" "What happened" "What to check next time"
+RECALL_MEMORY_ROOT=/path/to/repo python recall.py --audit
 ```
 
 ## Status and roadmap
 
-This is **v0.1**: the retrieval and audit core, working and verified. It deliberately does the thing the fact-memory tools (Mem0, Zep, Letta, Cognee) do not: procedural, relevance-gated, self-pruning memory of *how to do the work*.
+**v0.2**: full retrieve / learn / audit / prune / consolidate lifecycle, working and verified. It does the thing the fact-memory tools (Mem0, Zep, Letta, Cognee) do not: procedural, relevance-gated, self-pruning memory of *how to do the work*, that learns from its own failures.
 
-Ahead:
-- Embeddings for semantic retrieval.
-- A learning intake and self-improvement loop (failures auto-become lessons and evals; propose, validate, prune).
-- Behavioural model-diffing on new model releases.
-- Configurable sources and federation (shareable lessons across agents).
+Ahead: embeddings for semantic retrieval; auto-firing `learn` from failure signals; generating evals from failures; behavioural model-diffing on new model releases; configurable sources and federation.
 
 ## License
 
