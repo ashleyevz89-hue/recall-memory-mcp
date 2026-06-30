@@ -72,5 +72,22 @@ def reindex() -> dict:
     return recall_core.build()
 
 
+@mcp.tool(annotations={"readOnlyHint": False, "idempotentHint": True, "openWorldHint": False})
+def maintain(min_age_days: int = 14) -> dict:
+    """One self-maintenance pass: audit dead weight, safely retire old-unused lessons,
+    flag near-duplicate lessons to merge. Safe to run on a schedule or at session wrap."""
+    return recall_core.maintain(min_age_days)
+
+
+@mcp.tool(annotations={"readOnlyHint": True, "openWorldHint": False})
+def preflight(task: str, k: int = 4) -> dict:
+    """Pre-action checklist for TASK, distilled from the agent's rules and learned lessons.
+
+    Call right before doing something non-trivial. Returns the specific things to verify so
+    the agent acts correctly the first time, instead of re-reading rule prose.
+    """
+    return recall_core.preflight(task, max(1, min(k, 8)))
+
+
 if __name__ == "__main__":
     mcp.run()
