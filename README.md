@@ -52,7 +52,22 @@ pip install mcp
 RECALL_MEMORY_ROOT=/path/to/your/agent/repo python mcp_server.py   # as a stdio MCP server
 ```
 
-By default it indexes `.claude/rules/anti-paperclip.md`, `memory/state.md`, `memory/session-log.md`, and `memory/INDEX.md` under `RECALL_MEMORY_ROOT`, plus the `.claude/skills` it finds and a `learned.json` it maintains. Edit the source list in `recall_core.py` for your layout (configurable sources are on the roadmap).
+By default it indexes `.claude/rules/anti-paperclip.md`, `memory/state.md`, `memory/session-log.md`, and `memory/INDEX.md` under `RECALL_MEMORY_ROOT`, plus the `.claude/skills` it finds and a `learned.json` it maintains.
+
+To use your own layout, drop a `recall.sources.json` in `RECALL_MEMORY_ROOT` (any key you omit falls back to the default):
+
+```json
+{
+  "rules": [{"path": "docs/rules.md", "split": "\\n###\\s+Rule\\s+"}],
+  "paragraphs": [
+    {"path": "docs/state.md", "label": "state", "split": "\\n##\\s+"}
+  ],
+  "skills_dir": ".claude/skills",
+  "weights": {"rule": 1.2, "state": 1.0}
+}
+```
+
+`rules` files are chunked whole per section (each carries an extracted `check`); `paragraphs` files are chunked per paragraph with a source `label` and weight. Set `skills_dir` to `null` to skip skill indexing.
 
 CLI without the MCP runtime:
 
@@ -78,7 +93,7 @@ RECALL_MEMORY_ROOT=/path/to/repo python recall.py --audit
 
 **v0.3**: retrieve / **preflight** / learn (with dedup) / audit / safe-prune / consolidate / **maintain** lifecycle, plus optional semantic retrieval, an index cache, env-tunable precision, and tests. It does the thing the fact-memory tools (Mem0, Zep, Letta, Cognee) do not: procedural, relevance-gated, self-pruning memory of *how to do the work*, that learns from its own failures.
 
-Ahead: auto-firing `learn` from failure signals; generating evals from failures; behavioural model-diffing on new model releases; configurable sources and federation.
+Ahead: auto-firing `learn` from failure signals; generating evals from failures; behavioural model-diffing on new model releases; and federation.
 
 ## License
 

@@ -43,6 +43,32 @@ LEARNED = pathlib.Path(os.environ.get("RECALL_LEARNED_PATH", str(ROOT / "harness
 ARCHIVE = LEARNED.with_name("learned_archive.json")
 TODAY = str(datetime.date.today())
 
+# Indexed sources are configurable: drop a recall.sources.json in RECALL_MEMORY_ROOT to
+# override the layout; otherwise these defaults (the .claude/rules + memory/ convention)
+# are used, so existing setups are unchanged.
+DEFAULT_SOURCES = {
+    "rules": [{"path": ".claude/rules/anti-paperclip.md", "split": r"\n###\s+Rule\s+"}],
+    "paragraphs": [
+        {"path": "memory/state.md", "label": "state", "split": r"\n##\s+"},
+        {"path": "memory/session-log.md", "label": "log", "split": r"\n##\s+"},
+        {"path": "memory/INDEX.md", "label": "index", "split": r"\n##\s+"},
+    ],
+    "skills_dir": ".claude/skills",
+    "weights": {},
+}
+
+def _load_sources():
+    cfg = ROOT / "recall.sources.json"
+    if cfg.exists():
+        try:
+            return {**DEFAULT_SOURCES, **json.loads(cfg.read_text(encoding="utf-8"))}
+        except Exception:
+            pass
+    return DEFAULT_SOURCES
+
+SOURCES = _load_sources()
+SRC_W.update(SOURCES.get("weights", {}))
+
 def tokens(t):
     return [w for w in re.findall(r"[a-z0-9][a-z0-9_.+-]{2,}", t.lower()) if w not in STOP]
 
@@ -83,8 +109,9 @@ def _sections(rel, sep):
     p = ROOT / rel
     if not p.exists():
         return []
+    # prepend a newline so a heading at byte 0 (file starts with the first section) is caught
     return [(h.strip(), b.strip()) for h, _, b in
-            (part.partition("\n") for part in re.split(sep, p.read_text(encoding="utf-8"))[1:])]
+            (part.partition("\n") for part in re.split(sep, "\n" + p.read_text(encoding="utf-8"))[1:])]
 
 def _load_learned():
     return json.loads(LEARNED.read_text(encoding="utf-8")) if LEARNED.exists() else []
@@ -109,7 +136,10 @@ def _ensure_emb():
 
 def _index_skills():
     out = []
-    sk = ROOT / ".claude" / "skills"
+    sd = SOURCES.get("skills_dir")
+    if not sd:
+        return out
+    sk = ROOT / sd
     if not sk.exists():
         return out
     for d in sorted([x for x in sk.iterdir() if x.is_dir()]):
@@ -127,12 +157,14 @@ def _index_skills():
 def build():
     global _CH, _IDF, _AVGDL, _NEWEST, _ALL
     ch = []
-    for h, b in _sections(".claude/rules/anti-paperclip.md", r"\n###\s+Rule\s+"):
-        f = h + "\n" + b
-        ch.append({"source": "rule", "heading": h, "text": b[:240], "chars": len(f),
-                   "terms": tokens(f), "date": None, "lid": None, "check": _rule_check(h, b)})
-    for rel, label in [("memory/state.md", "state"), ("memory/session-log.md", "log"), ("memory/INDEX.md", "index")]:
-        for h, b in _sections(rel, r"\n##\s+"):
+    for entry in SOURCES.get("rules", []):
+        for h, b in _sections(entry["path"], entry.get("split", r"\n###\s+Rule\s+")):
+            f = h + "\n" + b
+            ch.append({"source": "rule", "heading": h, "text": b[:240], "chars": len(f),
+                       "terms": tokens(f), "date": None, "lid": None, "check": _rule_check(h, b)})
+    for entry in SOURCES.get("paragraphs", []):
+        label = entry.get("label", "state")
+        for h, b in _sections(entry["path"], entry.get("split", r"\n##\s+")):
             d = date_of(h)
             for para in re.split(r"\n\s*\n|\n(?=[-|*] )", b):
                 para = para.strip()
@@ -179,7 +211,7 @@ def _score(c, q, k1=1.5, b=0.75):
             if t in GENERIC:
                 contrib *= GENERIC_W
             s += contrib
-    return s * SRC_W[c["source"]] * _recency(c)
+    return s * SRC_W.get(c["source"], 1.0) * _recency(c)
 
 def _retrieve(task, k):
     q = set(tokens(task))
@@ -196,7 +228,7 @@ def _retrieve(task, k):
             sem = None
     scored = []
     for i, c in enumerate(_CH):
-        score = bm[i] / maxbm + (0.6 * float(sem[i]) * SRC_W[c["source"]] if sem is not None else 0.0)
+        score = bm[i] / maxbm + (0.6 * float(sem[i]) * SRC_W.get(c["source"], 1.0) if sem is not None else 0.0)
         scored.append((score, c))
     scored.sort(key=lambda x: -x[0])
     return [(s, c) for s, c in scored[:k] if s > 0.04]
@@ -355,14 +387,16 @@ _CACHE = ROOT / "harness-memory" / ".index_cache.pkl"
 
 def _fingerprint():
     parts = []
-    for rel in [".claude/rules/anti-paperclip.md", "memory/state.md", "memory/session-log.md",
-                "memory/INDEX.md", "harness-memory/rule_checks.json"]:
+    rels = ["recall.sources.json", "harness-memory/rule_checks.json"]
+    rels += [e["path"] for e in SOURCES.get("rules", [])]
+    rels += [e["path"] for e in SOURCES.get("paragraphs", [])]
+    for rel in rels:
         pp = ROOT / rel
         parts.append(rel + ":" + (str(pp.stat().st_mtime_ns) if pp.exists() else "0"))
     if LEARNED.exists():
         parts.append("learned:" + str(LEARNED.stat().st_mtime_ns))
-    sk = ROOT / ".claude" / "skills"
-    if sk.exists():
+    sk = ROOT / (SOURCES.get("skills_dir") or ".claude/skills")
+    if SOURCES.get("skills_dir") and sk.exists():
         for d in sorted(sk.iterdir()):
             f = d / "SKILL.md"
             if f.exists():

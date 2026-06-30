@@ -63,5 +63,25 @@ check("a learned lesson becomes retrievable",
 m = rc.maintain()
 check("maintain() returns a report", set(["pruned", "kept", "merge_candidates"]) <= set(m), str(m))
 
+# --- configurable sources: point recall at a custom layout via recall.sources.json -----
+(R / "knowledge").mkdir(exist_ok=True)
+(R / "knowledge" / "playbook.md").write_text(
+    "### Rule 1: Rotate Credentials On A Schedule\n"
+    "**The hard rule:** rotate every production credential at least quarterly and after any suspected exposure.\n",
+    encoding="utf-8")
+import json as _json
+(R / "recall.sources.json").write_text(_json.dumps({
+    "rules": [{"path": "knowledge/playbook.md", "split": r"\n###\s+Rule\s+"}],
+    "paragraphs": [],
+    "skills_dir": None,
+}), encoding="utf-8")
+rc.SOURCES = rc._load_sources()
+rc.build()
+pf2 = rc.preflight("rotate a production credential", 3)["checklist"]
+blob2 = " ".join((x["from"] + " " + x["check"]).lower() for x in pf2)
+check("custom recall.sources.json is indexed", "quarterly" in blob2, str(pf2))
+check("old default sources are no longer indexed",
+      not any("deploy" in (x["from"] + x["check"]).lower() for x in pf2), str(pf2))
+
 print("\n%d checks failed" % len(fails))
 sys.exit(1 if fails else 0)
