@@ -74,10 +74,10 @@ ALL = sum(c["chars"] for c in chunks) // 4
 CORE = 175  # latest snapshot, always-on
 
 if "--prune" in sys.argv:
-    battery = ["edit server.js with Edit tool", "send cold outreach emails to customers",
+    battery = ["edit server.js with Edit tool", "send outbound emails to customers",
         "write website hero copy and meta", "supabase query super admin maybeSingle",
         "the user keep building late", "deploy html page inline javascript", "lap 3d walkaround decision",
-        "cold outreach campaign outbound status", "current mrr priority", "voice assistant voice booking",
+        "status of an outbound campaign", "current top priority", "configuring a voice assistant",
         "scrape a website for data", "admin console super admin", "git deploy marketing site",
         "demo seed reseed customers", "payment billing webhook activation", "no em dash site copy"]
     used = set()
@@ -96,7 +96,7 @@ if "--prune" in sys.argv:
 queries = sys.argv[1:] or [
     "about to edit server.js with the Edit tool to add a route",
     "what did we decide about the Lap 3D walkaround product",
-    "status of the cold outreach customer email campaign and outbound",
+    "status of the outbound customer email campaign and outbound",
 ]
 for q in queries:
     hits = recall(q, 4)
